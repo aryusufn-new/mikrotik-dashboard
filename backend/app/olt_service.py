@@ -459,8 +459,10 @@ def classify_optical_power(rx_power: float | None) -> tuple[str, str]:
         return "critical", "Kritis (Redaman Jelek)"
     if rx_power < -24.0:
         return "warning", "Waspada (Redaman Tinggi)"
-    if rx_power >= -14.0:
+    if -14.0 <= rx_power <= 0:
         return "warning", "Sinyal Terlalu Kuat"
+    if rx_power > 0:
+        return "critical", "Anomali (Daya Positif)"
     return "normal", "Normal (Optimal)"
 
 
@@ -587,7 +589,9 @@ def fetch_onu_optical(
         # Candidate OIDs for RX optical power across HIOSO, C-Data, VSOL, and IEEE EPON
         rx_candidates = [
             f"{HIOSO_OPT_RX}.1.{port_num}.{onu_id}",
+            f"{HIOSO_OPT_RX}.1.{port_num + 4}.{onu_id}",
             f"{HIOSO_OPT_RX}.{port_num}.{onu_id}",
+            f"{HIOSO_OPT_RX}.{port_num + 4}.{onu_id}",
             f"{IEEE_EPON_RX}.{port_num}.{onu_id}",
             f"{IEEE_EPON_RX}.{dev_idx}",
             f"{NSCRTV_GPON_OPT_RX}.{dev_idx}.1.1",
@@ -608,12 +612,16 @@ def fetch_onu_optical(
         if res_rx.get("success") and res_rx.get("value") is not None:
             query_success = True
             raw = res_rx.get("value")
-            # Parse DisplayString (e.g. "-23.45 dBm", "-18.50") or Integer (centi-dBm / 0.1 dBm / 0.0001 mW)
+            # Parse DisplayString (e.g. "-23.45 dBm", "-18.50", "-inf") or Integer
             if isinstance(raw, str):
-                import re
-                m = re.search(r'(-?\d+(?:\.\d+)?)', raw)
-                if m:
-                    snmp_rx_val = round(float(m.group(1)), 2)
+                raw_str = raw.strip().lower()
+                if "-inf" in raw_str or "inf" in raw_str or "offline" in raw_str:
+                    snmp_rx_val = -35.0
+                else:
+                    import re
+                    m = re.search(r'(-?\d+(?:\.\d+)?)', raw)
+                    if m:
+                        snmp_rx_val = round(float(m.group(1)), 2)
             elif isinstance(raw, (int, float)):
                 if -4500 <= raw <= -1000 or raw < -100:
                     # centi-dBm (e.g. -2150 -> -21.50 dBm)
@@ -626,7 +634,9 @@ def fetch_onu_optical(
 
         tx_candidates = [
             f"{HIOSO_OPT_TX}.1.{port_num}.{onu_id}",
+            f"{HIOSO_OPT_TX}.1.{port_num + 4}.{onu_id}",
             f"{HIOSO_OPT_TX}.{port_num}.{onu_id}",
+            f"{HIOSO_OPT_TX}.{port_num + 4}.{onu_id}",
             f"{NSCRTV_GPON_OPT_TX}.{dev_idx}.1.1",
             f"{NSCRTV_GPON_OPT_TX}.{onu_id}.1.1",
             f"{CDATA_GPON_ONU_TX}.1.1.{port_num}.{onu_id}",
@@ -638,6 +648,9 @@ def fetch_onu_optical(
             if res_tx.get("success") and res_tx.get("value") is not None:
                 raw_tx = res_tx["value"]
                 if isinstance(raw_tx, str):
+                    if "-inf" in str(raw_tx).lower():
+                        snmp_tx_val = None
+                        break
                     m = re.search(r'(-?\d+(?:\.\d+)?)', raw_tx)
                     if m:
                         snmp_tx_val = round(float(m.group(1)), 2)
@@ -648,7 +661,9 @@ def fetch_onu_optical(
 
         dist_candidates = [
             f"{HIOSO_ONU_DIST}.1.{port_num}.{onu_id}",
+            f"{HIOSO_ONU_DIST}.1.{port_num + 4}.{onu_id}",
             f"{HIOSO_ONU_DIST}.{port_num}.{onu_id}",
+            f"{HIOSO_ONU_DIST}.{port_num + 4}.{onu_id}",
             f"{NSCRTV_GPON_ONU_DIST}.{dev_idx}",
             f"{NSCRTV_GPON_ONU_DIST}.{onu_id}",
             f"{CDATA_GPON_ONU_DIST}.1.1.{port_num}.{onu_id}",
@@ -669,12 +684,16 @@ def fetch_onu_optical(
 
     # 2. Evaluation: If real SNMP query succeeded
     if query_success and snmp_rx_val is not None:
+        # Check inverted Rx/Tx values from firmware (Rx must be negative in FTTH)
+        if snmp_tx_val is not None and snmp_rx_val > 0 and snmp_tx_val < 0:
+            snmp_rx_val, snmp_tx_val = snmp_tx_val, snmp_rx_val
+
         status_key, status_label = classify_optical_power(snmp_rx_val)
         return {
             "rx_power": snmp_rx_val,
-            "tx_power": snmp_tx_val or 2.15,
-            "olt_rx": round(snmp_rx_val - 0.5, 2),
-            "distance_km": snmp_dist_val or 1.25,
+            "tx_power": snmp_tx_val,
+            "olt_rx": round(snmp_rx_val - 0.5, 2) if snmp_rx_val is not None else None,
+            "distance_km": snmp_dist_val,
             "status": status_key,
             "status_label": status_label,
             "pon_port": pon_port,
@@ -818,37 +837,83 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
 
             # Auxiliary maps for GPON/HIOSO metadata if walking NSCRTV or HIOSO table
-            name_map: dict[str, str] = {}
-            model_map: dict[str, str] = {}
-            status_map: dict[str, Any] = {}
-            opt_map: dict[str, float] = {}
+            name_map: dict[Any, str] = {}
+            model_map: dict[Any, str] = {}
+            status_map: dict[Any, Any] = {}
+            rx_map: dict[Any, float] = {}
+            tx_map: dict[Any, float] = {}
+            dist_map: dict[Any, float] = {}
             is_nscrtv = root in (NSCRTV_GPON_ONU_SN, NSCRTV_GPON_AUTH_SN)
             is_hioso = root in (HIOSO_ONU_SN, HIOSO_ONU_MAC, HIOSO_ONU_NAME)
 
+            def _store_map_item(target_dict: dict, full_oid: str, prefix_oid: str, val: Any):
+                clean_p = prefix_oid.rstrip(".")
+                suff = full_oid[len(clean_p):].strip(".") if full_oid.startswith(clean_p) else full_oid.split(".")[-1]
+                target_dict[suff] = val
+                parts = [int(p) for p in suff.split(".") if p.isdigit()]
+                if len(parts) >= 2:
+                    p = parts[-2]
+                    o = parts[-1]
+                    target_dict[f"{p}.{o}"] = val
+                    target_dict[(p, o)] = val
+                    target_dict[f"onu_{o}"] = val
+                    if p >= 5:
+                        target_dict[f"{p - 4}.{o}"] = val
+                        target_dict[(p - 4, o)] = val
+                elif len(parts) == 1:
+                    target_dict[str(parts[0])] = val
+                    target_dict[parts[0]] = val
+                    target_dict[f"onu_{parts[0]}"] = val
+
             if is_hioso:
+                # 1. ONU Name / Description (.3.2.1.37)
                 try:
                     for itm in snmp_walk(host, port, community, HIOSO_ONU_NAME, max_items=128, timeout=1.0):
-                        suff = itm["oid"][len(HIOSO_ONU_NAME):].strip(".")
                         if itm.get("value"):
-                            name_map[suff] = str(itm["value"]).strip()
+                            _store_map_item(name_map, itm["oid"], HIOSO_ONU_NAME, str(itm["value"]).strip())
                 except Exception:
                     pass
-                try:
-                    for itm in snmp_walk(host, port, community, HIOSO_OPT_RX, max_items=128, timeout=1.0):
-                        suff = itm["oid"][len(HIOSO_OPT_RX):].strip(".")
-                        raw_v = str(itm.get("value") or "").strip()
-                        m = re.search(r'(-?\d+(?:\.\d+)?)', raw_v)
-                        if m:
-                            rx_val = round(float(m.group(1)), 2)
-                            opt_map[suff] = rx_val
-                            dev_p = suff.split(".")[0]
-                            opt_map[dev_p] = rx_val
-                except Exception:
-                    pass
+
+                # 2. ONU Status (.3.2.1.39) (1=online, 2=offline)
                 try:
                     for itm in snmp_walk(host, port, community, HIOSO_ONU_STATUS, max_items=128, timeout=1.0):
-                        suff = itm["oid"][len(HIOSO_ONU_STATUS):].strip(".")
-                        status_map[suff] = itm.get("value")
+                        _store_map_item(status_map, itm["oid"], HIOSO_ONU_STATUS, itm.get("value"))
+                except Exception:
+                    pass
+
+                # 3. ONU Distance (.3.2.1.25) in meters
+                try:
+                    for itm in snmp_walk(host, port, community, HIOSO_ONU_DIST, max_items=128, timeout=1.0):
+                        val = itm.get("value")
+                        if isinstance(val, (int, float)) and val > 0:
+                            dist_km = round(val / 1000.0, 2)
+                            _store_map_item(dist_map, itm["oid"], HIOSO_ONU_DIST, dist_km)
+                except Exception:
+                    pass
+
+                # 4. Rx Power (.14.2.1.8)
+                try:
+                    for itm in snmp_walk(host, port, community, HIOSO_OPT_RX, max_items=128, timeout=1.0):
+                        raw_v = str(itm.get("value") or "").strip().lower()
+                        if "-inf" in raw_v or "offline" in raw_v:
+                            _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, -35.0)
+                        else:
+                            m = re.search(r'(-?\d+(?:\.\d+)?)', raw_v)
+                            if m:
+                                _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, round(float(m.group(1)), 2))
+                except Exception:
+                    pass
+
+                # 5. Tx Power (.14.2.1.4)
+                try:
+                    for itm in snmp_walk(host, port, community, HIOSO_OPT_TX, max_items=128, timeout=1.0):
+                        raw_v = str(itm.get("value") or "").strip().lower()
+                        if "-inf" in raw_v or "offline" in raw_v:
+                            _store_map_item(tx_map, itm["oid"], HIOSO_OPT_TX, None)
+                        else:
+                            m = re.search(r'(-?\d+(?:\.\d+)?)', raw_v)
+                            if m:
+                                _store_map_item(tx_map, itm["oid"], HIOSO_OPT_TX, round(float(m.group(1)), 2))
                 except Exception:
                     pass
 
@@ -879,9 +944,7 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                         val = itm.get("value")
                         if isinstance(val, (int, float)):
                             rx = round(val / 100.0 if (-4500 <= val <= -1000 or val < -100) else val, 2)
-                            dev_p = suff.split(".")[0]
-                            opt_map[suff] = rx
-                            opt_map[dev_p] = rx
+                            _store_map_item(rx_map, itm["oid"], NSCRTV_GPON_OPT_RX, rx)
                 except Exception:
                     pass
 
@@ -906,7 +969,24 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 if not sn_found:
                     continue
 
-                desc = name_map.get(suffix) or ""
+                # Helper to lookup in maps across possible key formats
+                lookup_keys = [
+                    (p_idx, o_idx),
+                    f"{p_idx}.{o_idx}",
+                    suffix,
+                    (p_idx + 4, o_idx),
+                    f"{p_idx + 4}.{o_idx}",
+                    f"onu_{o_idx}",
+                    o_idx,
+                    str(o_idx),
+                ]
+                def _get_val(source_dict):
+                    for k in lookup_keys:
+                        if k in source_dict:
+                            return source_dict[k]
+                    return None
+
+                desc = _get_val(name_map) or name_map.get(suffix) or ""
                 # Parse exact PON port from description if available (e.g. "gpon 0/0/1 onu 18", "0/0/2")
                 if desc:
                     m_p = re.search(r'(?:gpon|pon)[-_ /]?(?:\d+/)?(?:\d+/)?(\d+)', desc, re.IGNORECASE)
@@ -923,7 +1003,7 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 seen_keys.add((p_idx, o_idx))
 
                 port_name = f"PON {p_idx}"
-                model = model_map.get(suffix)
+                model = model_map.get(suffix) or _get_val(model_map)
                 if not model:
                     if "HWTC" in sn_found:
                         model = "EG8245H5"
@@ -934,27 +1014,33 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                     else:
                         model = "ONT-GPON" if (is_nscrtv or "gpon" in root.lower()) else "ONT-GE"
 
-                # Check if optical power was already retrieved via bulk walk
-                dev_k = suffix.split(".")[0] if "." in suffix else suffix
-                if dev_k in opt_map or suffix in opt_map:
-                    rx_p = opt_map.get(dev_k, opt_map.get(suffix, -20.0))
+                # Check telemetry from bulk walks
+                rx_p = _get_val(rx_map)
+                tx_p = _get_val(tx_map)
+                dist_k = _get_val(dist_map)
+                st_code = _get_val(status_map)
+
+                # Check if Rx/Tx were inverted from firmware (Rx must be negative in FTTH)
+                if rx_p is not None and tx_p is not None and rx_p > 0 and tx_p < 0:
+                    rx_p, tx_p = tx_p, rx_p
+
+                if rx_p is not None:
                     st_k, st_l = classify_optical_power(rx_p)
                     opt = {
                         "rx_power": rx_p,
-                        "tx_power": 2.15,
-                        "olt_rx": round(rx_p - 0.5, 2),
-                        "distance_km": 1.25,
+                        "tx_power": tx_p,
+                        "olt_rx": round(rx_p - 0.5, 2) if rx_p is not None else None,
+                        "distance_km": dist_k,
                         "status": st_k,
                         "status_label": st_l,
                     }
                 else:
                     opt = fetch_onu_optical(olt, port_name, o_idx, sn_found)
 
-                # Check if operation status from OLT says offline (2)
-                st_code = status_map.get(suffix)
+                # Check if operation status from OLT says offline (2) or -inf
                 status_key = opt["status"]
                 status_lbl = opt["status_label"]
-                if st_code == 2:
+                if st_code == 2 or opt.get("rx_power") == -35.0:
                     status_key = "los"
                     status_lbl = "Offline (Mati / Terputus)"
 

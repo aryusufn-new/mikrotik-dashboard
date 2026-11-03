@@ -102,13 +102,22 @@ function getOpticalTier(rxPower) {
       percentage: 60,
     }
   }
-  if (val >= -14.0) {
+  if (val >= -14.0 && val <= 0) {
     return {
       tier: 'warning',
-      label: 'Sinyal Kuat',
+      label: 'Sinyal Terlalu Kuat',
       badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 dark:border-amber-800',
       barColor: 'bg-amber-500',
       percentage: 75,
+    }
+  }
+  if (val > 0) {
+    return {
+      tier: 'critical',
+      label: 'Anomali (+dBm)',
+      badgeClass: 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border-rose-300 dark:border-rose-900',
+      barColor: 'bg-rose-500',
+      percentage: 15,
     }
   }
   const pct = Math.round(100 - (Math.abs(val) - 14) * 5)
@@ -2788,7 +2797,9 @@ export default function CustomerMonitor() {
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200">
-                            {c.last_rx_power !== null && c.last_rx_power !== undefined
+                            {c.last_optical_status === 'los' || Number(c.last_rx_power) <= -35
+                              ? 'LOS (-inf)'
+                              : c.last_rx_power !== null && c.last_rx_power !== undefined
                               ? `${Number(c.last_rx_power).toFixed(2)} dBm`
                               : '-'}
                           </span>
@@ -2797,9 +2808,19 @@ export default function CustomerMonitor() {
                           </span>
                         </div>
                         <div className="mt-1 text-[10px] text-slate-400 flex items-center gap-1.5">
-                          <span>TX: {c.last_tx_power ? `${c.last_tx_power} dBm` : '2.0 dBm'}</span>
+                          <span>
+                            TX: {c.last_tx_power !== null && c.last_tx_power !== undefined && Number(c.last_tx_power) > -30
+                              ? `${Number(c.last_tx_power).toFixed(2)} dBm`
+                              : '-'}
+                          </span>
                           <span>•</span>
-                          <span>Jarak: {c.last_distance ? `${c.last_distance} km` : '1.2 km'}</span>
+                          <span>
+                            Jarak: {c.last_distance !== null && c.last_distance !== undefined && Number(c.last_distance) > 0
+                              ? (Number(c.last_distance) < 1
+                                  ? `${Math.round(Number(c.last_distance) * 1000)} m`
+                                  : `${Number(c.last_distance).toFixed(2)} km`)
+                              : '-'}
+                          </span>
                         </div>
                       </td>
 
