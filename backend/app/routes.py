@@ -843,6 +843,7 @@ def auto_scan_all_customers(
         # 1. Clean existing duplicates and orphaned customers from deleted OLTs
         try:
             db.deduplicate_customers(user["id"])
+            db.sanitize_optical_data(user["id"])
         except Exception as e:
             print("Warning: deduplicate_customers error:", e)
 

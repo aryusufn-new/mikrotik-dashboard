@@ -2799,7 +2799,7 @@ export default function CustomerMonitor() {
                           <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200">
                             {c.last_optical_status === 'los' || Number(c.last_rx_power) <= -35
                               ? 'LOS (-inf)'
-                              : c.last_rx_power !== null && c.last_rx_power !== undefined
+                              : c.last_rx_power !== null && c.last_rx_power !== undefined && Number(c.last_rx_power) <= 0
                               ? `${Number(c.last_rx_power).toFixed(2)} dBm`
                               : '-'}
                           </span>

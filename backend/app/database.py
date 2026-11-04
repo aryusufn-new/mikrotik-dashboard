@@ -206,6 +206,17 @@ def init_db():
                     ) WHERE router_id IS NULL AND olt_id IS NOT NULL
                 """)
                 conn.commit()
+            # Sanitize corrupted positive optical values from previous bug
+            cur.execute("""
+                UPDATE customers
+                SET last_rx_power = NULL,
+                    last_tx_power = NULL,
+                    last_distance = NULL,
+                    last_optical_status = 'unknown'
+                WHERE last_rx_power > 0;
+            """)
+            conn.commit()
+
             cur.execute("SELECT id FROM users WHERE username = %s", ("admin",))
             row = cur.fetchone()
             if row is None:
@@ -703,7 +714,33 @@ def list_customers(
 
             query += " ORDER BY c.id DESC"
             cur.execute(query, params)
-            return [dict(r) for r in cur.fetchall()]
+            results = []
+            for r in cur.fetchall():
+                row = dict(r)
+                if row.get("last_rx_power") is not None and float(row["last_rx_power"]) > 0:
+                    row["last_rx_power"] = None
+                    row["last_tx_power"] = None
+                    row["last_distance"] = None
+                    row["last_optical_status"] = "unknown"
+                results.append(row)
+            return results
+    finally:
+        _put(conn)
+
+
+def sanitize_optical_data(user_id: int):
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE customers
+                SET last_rx_power = NULL,
+                    last_tx_power = NULL,
+                    last_distance = NULL,
+                    last_optical_status = 'unknown'
+                WHERE user_id = %s AND last_rx_power > 0;
+            """, (user_id,))
+            conn.commit()
     finally:
         _put(conn)
 
