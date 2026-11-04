@@ -768,7 +768,20 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
     if is_live:
         # Determine candidate root OIDs for ONU discovery based on brand
         name_lower = str(olt.get("name") or "").lower()
-        if brand == "cdata" or "cdata" in name_lower:
+        if brand == "hioso" or "hioso" in name_lower:
+            candidate_oids = [
+                HIOSO_ONU_MAC,                     # .1.3.6.1.4.1.25355.3.2.6.3.2.1.12 (Hioso MAC)
+                HIOSO_ONU_SN,                      # .1.3.6.1.4.1.25355.3.2.6.3.2.1.11 (Hioso SN Hex)
+                HIOSO_ONU_NAME,                    # .1.3.6.1.4.1.25355.3.2.6.3.2.1.37 (Hioso ONU Name / Description)
+                HIOSO_ONU_STATUS,                  # .1.3.6.1.4.1.25355.3.2.6.3.2.1.39
+                HIOSO_BDCOM_SN,                    # .1.3.6.1.4.1.3320.101.10.1.1.3 (Hioso BDCOM / Huawei Clone)
+                HIOSO_BDCOM_NAME,                  # .1.3.6.1.4.1.3320.101.10.1.1.79
+                IEEE_EPON_MAC,                     # .1.3.6.1.4.1.17409.2.3.4.1.1.2 (Standard CTC/IEEE EPON MAC)
+                IEEE_EPON_STATUS,                  # .1.3.6.1.4.1.17409.2.3.4.1.1.3
+                NSCRTV_GPON_ONU_SN,                # .1.3.6.1.4.1.17409.2.8.4.1.1.3 (Hioso GPON)
+                IF_DESCR,
+            ]
+        elif brand == "cdata" or "cdata" in name_lower:
             candidate_oids = [
                 NSCRTV_GPON_ONU_SN,                # .1.3.6.1.4.1.17409.2.8.4.1.1.3 (NSCRTV-FTTX-GPON-MIB onuSerialNum)
                 CDATA_GPON_ONU_SN,                 # .1.3.6.1.4.1.34592.1.5.1.1.2.18.1.1.4 (CDATA-GPON-MIB gponOnuSn)
@@ -778,6 +791,7 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 CDATA_EPON_ONU_SN,                 # .1.3.6.1.4.1.34592.1.3.4.1.1.3
                 IEEE_EPON_MAC,                     # .1.3.6.1.4.1.17409.2.3.4.1.1.2
                 IEEE_EPON_STATUS,                  # .1.3.6.1.4.1.17409.2.3.4.1.1.3
+                HIOSO_ONU_MAC,                     # Fallback in case user selected C-Data for a HIOSO OLT
                 VSOL_ONU_SN,
                 IF_DESCR,                          # Standard interfaces
             ]
@@ -791,19 +805,6 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 IEEE_EPON_MAC,
                 IF_DESCR,
             ]
-        elif brand == "hioso":
-            candidate_oids = [
-                HIOSO_ONU_SN,                      # .1.3.6.1.4.1.25355.3.2.6.3.2.1.11 (Hioso SN Hex)
-                HIOSO_ONU_MAC,                     # .1.3.6.1.4.1.25355.3.2.6.3.2.1.12 (Hioso MAC)
-                HIOSO_ONU_NAME,                    # .1.3.6.1.4.1.25355.3.2.6.3.2.1.37 (Hioso ONU Name / Description)
-                HIOSO_ONU_STATUS,                  # .1.3.6.1.4.1.25355.3.2.6.3.2.1.39
-                HIOSO_BDCOM_SN,                    # .1.3.6.1.4.1.3320.101.10.1.1.3 (Hioso BDCOM / Huawei Clone)
-                HIOSO_BDCOM_NAME,                  # .1.3.6.1.4.1.3320.101.10.1.1.79
-                IEEE_EPON_MAC,                     # .1.3.6.1.4.1.17409.2.3.4.1.1.2 (Standard CTC/IEEE EPON MAC)
-                IEEE_EPON_STATUS,                  # .1.3.6.1.4.1.17409.2.3.4.1.1.3
-                NSCRTV_GPON_ONU_SN,                # .1.3.6.1.4.1.17409.2.8.4.1.1.3 (Hioso GPON)
-                IF_DESCR,
-            ]
         elif brand == "hsgq":
             candidate_oids = [
                 f"{HSGQ_BASE}.1.3",
@@ -813,6 +814,7 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
             ]
         else:
             candidate_oids = [
+                HIOSO_ONU_MAC,
                 NSCRTV_GPON_ONU_SN,
                 CDATA_GPON_ONU_SN,
                 CDATA_EPON_ONU_MAC,
@@ -844,7 +846,7 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
             tx_map: dict[Any, float] = {}
             dist_map: dict[Any, float] = {}
             is_nscrtv = root in (NSCRTV_GPON_ONU_SN, NSCRTV_GPON_AUTH_SN)
-            is_hioso = root in (HIOSO_ONU_SN, HIOSO_ONU_MAC, HIOSO_ONU_NAME)
+            is_hioso = root in (HIOSO_ONU_SN, HIOSO_ONU_MAC, HIOSO_ONU_NAME) or brand == "hioso" or "hioso" in name_lower
 
             def _store_map_item(target_dict: dict, full_oid: str, prefix_oid: str, val: Any):
                 clean_p = prefix_oid.rstrip(".")
@@ -1063,7 +1065,7 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 return live_onus
 
     # 2. Structured fallback discovery if physical device is unreachable/offline
-    is_cdata = brand == "cdata" or "cdata" in str(olt.get("name") or "").lower()
+    is_cdata = (brand == "cdata" or "cdata" in str(olt.get("name") or "").lower()) and "hioso" not in str(olt.get("name") or "").lower() and brand != "hioso"
 
     if is_cdata:
         # Realistic GPON ONT profiles matching user's C-Data OLT network
