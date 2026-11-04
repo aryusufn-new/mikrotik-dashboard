@@ -774,15 +774,11 @@ def fetch_onu_optical(
         for dist_oid in dist_candidates:
             res_dist = snmp_get(host, port, community, dist_oid, timeout=0.6)
             if res_dist.get("success") and res_dist.get("value") is not None:
-                raw_dist = res_dist["value"]
-                if isinstance(raw_dist, (int, float)) and raw_dist > 0:
-                    snmp_dist_val = round(raw_dist / 1000.0 if raw_dist >= 10 else raw_dist, 3)
-                    break
-                elif isinstance(raw_dist, str):
-                    m = re.search(r'(\d+(?:\.\d+)?)', raw_dist)
-                    if m:
-                        d_v = float(m.group(1))
-                        snmp_dist_val = round(d_v / 1000.0 if d_v >= 10 else d_v, 3)
+                m_d = re.search(r'(\d+(?:\.\d+)?)', str(res_dist["value"]))
+                if m_d:
+                    dist_meters = float(m_d.group(1))
+                    if dist_meters >= 0:
+                        snmp_dist_val = round(dist_meters / 1000.0 if dist_meters >= 5 else dist_meters / 1000.0, 3)
                         break
 
     elif brand == "hsgq":
@@ -1008,9 +1004,12 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 try:
                     for itm in snmp_walk(host, port, community, HIOSO_ONU_DIST, max_items=128, timeout=1.5):
                         val = itm.get("value")
-                        if isinstance(val, (int, float)) and val > 0:
-                            dist_km = round(val / 1000.0 if val >= 10 else val, 3)
-                            _store_map_item(dist_map, itm["oid"], HIOSO_ONU_DIST, dist_km)
+                        if val is not None:
+                            m_d = re.search(r'(\d+(?:\.\d+)?)', str(val))
+                            if m_d:
+                                dist_meters = float(m_d.group(1))
+                                if dist_meters >= 0:
+                                    _store_map_item(dist_map, itm["oid"], HIOSO_ONU_DIST, round(dist_meters / 1000.0, 3))
                 except Exception:
                     pass
 
