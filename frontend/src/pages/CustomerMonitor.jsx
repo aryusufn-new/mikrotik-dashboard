@@ -1001,10 +1001,16 @@ function OltManagementModal({ isOpen, onClose, olts, onReload, routers = [], act
                               className={`px-1.5 py-0.5 rounded font-bold ${
                                 it.status === 'normal'
                                   ? 'text-emerald-600 dark:text-emerald-400'
+                                  : it.status === 'los' || (it.rx_power != null && Number(it.rx_power) <= -35)
+                                  ? 'text-rose-600 dark:text-rose-400'
                                   : 'text-amber-600 dark:text-amber-400'
                               }`}
                             >
-                              {it.rx_power} dBm
+                              {it.status === 'los' || (it.rx_power != null && Number(it.rx_power) <= -35)
+                                ? 'LOS (-inf)'
+                                : it.rx_power != null && it.rx_power !== ''
+                                ? `${Number(it.rx_power).toFixed(2)} dBm`
+                                : '-'}
                             </span>
                           </div>
                         ))}

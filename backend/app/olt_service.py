@@ -264,11 +264,8 @@ def _parse_snmp_response(raw: bytes) -> dict[str, Any] | None:
         elif val_tag == 0x04:  # OCTET STRING
             if not raw_val:
                 parsed_val = ""
-            elif len(raw_val) == 6:
-                # 6-byte binary MAC Address (e.g. E0:67:B3:xx:xx:xx)
-                parsed_val = ":".join(f"{b:02X}" for b in raw_val)
             elif len(raw_val) == 8:
-                # 8-byte GPON Serial Number (4 bytes Vendor ASCII + 4 bytes Hex)
+                # 8-byte GPON Serial Number (4 bytes Vendor ASCII + 4 bytes Hex, e.g. HWTC517AFCAF)
                 try:
                     v = raw_val[:4].decode("ascii")
                     if v.isalnum() and v.isupper():
@@ -278,14 +275,31 @@ def _parse_snmp_response(raw: bytes) -> dict[str, Any] | None:
                 except Exception:
                     parsed_val = raw_val.hex().upper()
             else:
+                is_text = False
                 try:
                     s = raw_val.decode("utf-8")
                     if all(c.isprintable() or c in "\r\n\t" for c in s):
-                        parsed_val = s
+                        if len(raw_val) == 6:
+                            # 6-byte check: optical float string (e.g. "-16.84", "-24.69", " 2.08 ")
+                            # or ASCII word, vs binary MAC address (where bytes are raw ethernet hardware address)
+                            if "-" in s or "." in s or re.match(r'^-?\d+(?:\.\d+)?$', s.strip()):
+                                parsed_val = s
+                                is_text = True
+                            elif not any(b > 127 for b in raw_val) and re.match(r'^[a-zA-Z0-9_\-\s]+$', s):
+                                parsed_val = s
+                                is_text = True
+                        else:
+                            parsed_val = s
+                            is_text = True
+                except Exception:
+                    pass
+
+                if not is_text:
+                    if len(raw_val) == 6:
+                        # 6-byte binary MAC Address (e.g. C0:F9:B0:CE:F1:C9)
+                        parsed_val = ":".join(f"{b:02X}" for b in raw_val)
                     else:
                         parsed_val = raw_val.hex().upper()
-                except Exception:
-                    parsed_val = raw_val.hex().upper()
         elif val_tag == 0x06:  # OID
             parsed_val = _decode_oid(raw_val)
         elif val_tag in (0x80, 0x81, 0x82):  # NoSuchObject, NoSuchInstance, EndOfMib
@@ -665,20 +679,39 @@ def fetch_onu_optical(
                         m = re.search(r'(-?\d+(?:\.\d+)?)', raw)
                         if m:
                             cand_v = round(float(m.group(1)), 2)
-                            # Valid FTTH optical receive power is always negative (-5 dBm to -35 dBm)
+                            # Valid FTTH optical receive power is negative (-5 dBm to -35 dBm)
                             if -35.0 <= cand_v <= -5.0:
                                 snmp_rx_val = cand_v
                                 query_success = True
+                            elif 5.0 <= cand_v <= 35.0:
+                                # Firmware returns positive Rx value without minus sign
+                                snmp_rx_val = -cand_v
+                                query_success = True
                             elif -3500 <= cand_v <= -500:
                                 snmp_rx_val = round(cand_v / 100.0, 2)
+                                query_success = True
+                            elif 500 <= cand_v <= 3500:
+                                snmp_rx_val = -round(cand_v / 100.0, 2)
+                                query_success = True
+                            elif -350 <= cand_v <= -50:
+                                snmp_rx_val = round(cand_v / 10.0, 2)
+                                query_success = True
+                            elif 50 <= cand_v <= 350:
+                                snmp_rx_val = -round(cand_v / 10.0, 2)
                                 query_success = True
                 elif isinstance(raw, (int, float)):
                     if -3500 <= raw <= -500:
                         # centi-dBm (e.g. -2150 -> -21.50 dBm)
                         snmp_rx_val = round(raw / 100.0, 2)
                         query_success = True
+                    elif 500 <= raw <= 3500:
+                        snmp_rx_val = -round(raw / 100.0, 2)
+                        query_success = True
                     elif -35.0 <= raw <= -5.0:
                         snmp_rx_val = round(float(raw), 2)
+                        query_success = True
+                    elif 5.0 <= raw <= 35.0:
+                        snmp_rx_val = -round(float(raw), 2)
                         query_success = True
                     elif raw > 10:
                         mw = raw * 0.0001
@@ -993,8 +1026,16 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                                 cand_v = round(float(m.group(1)), 2)
                                 if -35.0 <= cand_v <= -5.0:
                                     _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, cand_v)
+                                elif 5.0 <= cand_v <= 35.0:
+                                    _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, -cand_v)
                                 elif -3500 <= cand_v <= -500:
                                     _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, round(cand_v / 100.0, 2))
+                                elif 500 <= cand_v <= 3500:
+                                    _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, -round(cand_v / 100.0, 2))
+                                elif -350 <= cand_v <= -50:
+                                    _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, round(cand_v / 10.0, 2))
+                                elif 50 <= cand_v <= 350:
+                                    _store_map_item(rx_map, itm["oid"], HIOSO_OPT_RX, -round(cand_v / 10.0, 2))
                 except Exception:
                     pass
 
@@ -1011,8 +1052,12 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                                     cand_v = round(float(m.group(1)), 2)
                                     if -35.0 <= cand_v <= -5.0:
                                         _store_map_item(rx_map, itm["oid"], CTC_EPON_OPT_RX, cand_v)
+                                    elif 5.0 <= cand_v <= 35.0:
+                                        _store_map_item(rx_map, itm["oid"], CTC_EPON_OPT_RX, -cand_v)
                                     elif -3500 <= cand_v <= -500:
                                         _store_map_item(rx_map, itm["oid"], CTC_EPON_OPT_RX, round(cand_v / 100.0, 2))
+                                    elif 500 <= cand_v <= 3500:
+                                        _store_map_item(rx_map, itm["oid"], CTC_EPON_OPT_RX, -round(cand_v / 100.0, 2))
                     except Exception:
                         pass
 
@@ -1183,8 +1228,12 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 if rx_p is not None and tx_p is not None and rx_p > 0 and tx_p < 0:
                     rx_p, tx_p = tx_p, rx_p
 
-                # Strictly reject any positive or status numbers from masquerading as Rx power
-                if rx_p is not None and (rx_p > 0 or rx_p in (1.0, 2.0, 3.0)):
+                # If rx_p is positive (e.g. 16.84) but in normal optical range (5 to 35), invert it
+                if rx_p is not None and 5.0 <= rx_p <= 35.0:
+                    rx_p = -rx_p
+
+                # Strictly reject any remaining positive numbers or status integers from masquerading as Rx power
+                if rx_p is not None and (rx_p > 0 or rx_p in (-1.0, -2.0, -3.0)):
                     rx_p = None
 
                 if rx_p is not None:
@@ -1199,19 +1248,38 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                     final_rx = -35.0
                     final_tx = None
                 else:
-                    # Single fast targeted query (0.4s) instead of full candidate loop
+                    # Single fast targeted query (0.3s) instead of full candidate loop
                     rx_single = None
                     if is_hioso:
-                        try:
-                            res_q = snmp_get(host, port, community, f"{HIOSO_OPT_RX}.1.{p_idx}.{o_idx}", timeout=0.4)
-                            if res_q.get("success") and res_q.get("value") is not None:
-                                m = re.search(r'(-?\d+(?:\.\d+)?)', str(res_q["value"]))
-                                if m:
-                                    cand = round(float(m.group(1)), 2)
-                                    if -35.0 <= cand <= -5.0:
-                                        rx_single = cand
-                        except Exception:
-                            pass
+                        for cand_oid in (
+                            f"{HIOSO_OPT_RX}.1.{p_idx}.{o_idx}",
+                            f"{HIOSO_OPT_RX}.0.1.{p_idx}.{o_idx}",
+                            f"{HIOSO_OPT_RX}.{p_idx}.{o_idx}",
+                        ):
+                            try:
+                                res_q = snmp_get(host, port, community, cand_oid, timeout=0.3)
+                                if res_q.get("success") and res_q.get("value") is not None:
+                                    raw_v = str(res_q["value"]).strip().lower()
+                                    if "-inf" in raw_v or "offline" in raw_v:
+                                        rx_single = -35.0
+                                        break
+                                    m = re.search(r'(-?\d+(?:\.\d+)?)', raw_v)
+                                    if m:
+                                        cand = round(float(m.group(1)), 2)
+                                        if -35.0 <= cand <= -5.0:
+                                            rx_single = cand
+                                            break
+                                        elif 5.0 <= cand <= 35.0:
+                                            rx_single = -cand
+                                            break
+                                        elif -3500 <= cand <= -500:
+                                            rx_single = round(cand / 100.0, 2)
+                                            break
+                                        elif 500 <= cand <= 3500:
+                                            rx_single = -round(cand / 100.0, 2)
+                                            break
+                            except Exception:
+                                pass
                     if rx_single is not None:
                         st_k, st_l = classify_optical_power(rx_single)
                         final_rx = rx_single
