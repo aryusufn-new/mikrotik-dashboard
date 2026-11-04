@@ -561,7 +561,13 @@ def scan_onus(olt_id: int, user: dict = Depends(get_current_user)):
     olt = db.get_olt(olt_id, user["id"])
     if not olt:
         raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
-    items = olt_service.scan_olt_onus(olt)
+    try:
+        items = olt_service.scan_olt_onus(olt)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Gagal memindai ONU: {str(e)}")
+
     port_breakdown = {}
     for it in items:
         p = it.get("pon_port") or "PON 1"

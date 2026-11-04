@@ -1101,6 +1101,23 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 val = it.get("value")
                 p_idx, o_idx, suffix = _parse_gpon_indices(ret_oid, root)
 
+                # Helper to lookup in maps across possible key formats
+                lookup_keys = [
+                    (p_idx, o_idx),
+                    f"{p_idx}.{o_idx}",
+                    suffix,
+                    (p_idx + 4, o_idx),
+                    f"{p_idx + 4}.{o_idx}",
+                    f"onu_{o_idx}",
+                    o_idx,
+                    str(o_idx),
+                ]
+                def _get_val(source_dict):
+                    for k in lookup_keys:
+                        if k in source_dict:
+                            return source_dict[k]
+                    return None
+
                 # Case A: Interface description (e.g. EPON0/1:2, gpon-onu_1/1/2:3, PON1:4)
                 if root == IF_DESCR and val:
                     val_str = str(val)
@@ -1122,23 +1139,6 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
 
                 if not sn_found:
                     continue
-
-                # Helper to lookup in maps across possible key formats
-                lookup_keys = [
-                    (p_idx, o_idx),
-                    f"{p_idx}.{o_idx}",
-                    suffix,
-                    (p_idx + 4, o_idx),
-                    f"{p_idx + 4}.{o_idx}",
-                    f"onu_{o_idx}",
-                    o_idx,
-                    str(o_idx),
-                ]
-                def _get_val(source_dict):
-                    for k in lookup_keys:
-                        if k in source_dict:
-                            return source_dict[k]
-                    return None
 
                 desc = _get_val(name_map) or name_map.get(suffix) or ""
                 # Parse exact PON port from description if available (e.g. "gpon 0/0/1 onu 18", "0/0/2")
