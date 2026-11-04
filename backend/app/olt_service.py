@@ -595,6 +595,7 @@ def fetch_onu_optical(
 
     if brand in ("vsol", "cdata", "hioso") or any(b in str(olt.get("name") or "").lower() for b in ("cdata", "hioso")):
         dev_idx = (port_num << 8) | onu_id
+        is_hioso = brand == "hioso" or "hioso" in str(olt.get("name") or "").lower()
 
         # 0. Check Status First (HIOSO 1=online, 2=offline)
         status_candidates = [
@@ -605,7 +606,7 @@ def fetch_onu_optical(
         ]
         is_known_offline = False
         for st_oid in status_candidates:
-            res_st = snmp_get(host, port, community, st_oid, timeout=1.2)
+            res_st = snmp_get(host, port, community, st_oid, timeout=0.6)
             if res_st.get("success") and res_st.get("value") is not None:
                 st_v = res_st.get("value")
                 if st_v in (2, "2", "down", "offline"):
@@ -619,28 +620,29 @@ def fetch_onu_optical(
             snmp_tx_val = None
             query_success = True
         else:
-            # Candidate OIDs for RX optical power across HIOSO, CTC EPON, C-Data, and VSOL
-            rx_candidates = [
-                f"{HIOSO_OPT_RX}.1.{port_num}.{onu_id}",
-                f"{HIOSO_OPT_RX}.0.1.{port_num}.{onu_id}",
-                f"{HIOSO_OPT_RX}.{port_num}.{onu_id}",
-                f"{HIOSO_OPT_RX}.1.{port_num + 4}.{onu_id}",
-                f"{HIOSO_OPT_RX}.{port_num + 4}.{onu_id}",
-                f"{CTC_EPON_OPT_RX}.{port_num}.{onu_id}",
-                f"{CTC_EPON_OPT_RX}.1.{port_num}.{onu_id}",
-                f"{CTC_EPON_OPT_RX}.{dev_idx}",
-                f"{NSCRTV_GPON_OPT_RX}.{dev_idx}.1.1",
-                f"{NSCRTV_GPON_OPT_RX}.{onu_id}.1.1",
-                f"{NSCRTV_GPON_OPT_RX}.{port_num}.{onu_id}.1.1",
-                f"{CDATA_GPON_ONU_RX}.1.1.{port_num}.{onu_id}",
-                f"{CDATA_GPON_ONU_RX}.{port_num}.{onu_id}",
-                f"{CDATA_EPON_ONU_RX}.1.{port_num}.{onu_id}",
-                f"{CDATA_EPON_ONU_RX}.{port_num}.{onu_id}",
-                f"{VSOL_ONU_RX}.{port_num}.{onu_id}",
-            ]
+            # Targeted Candidate OIDs for RX optical power based on vendor
+            if is_hioso:
+                rx_candidates = [
+                    f"{HIOSO_OPT_RX}.1.{port_num}.{onu_id}",
+                    f"{HIOSO_OPT_RX}.0.1.{port_num}.{onu_id}",
+                    f"{HIOSO_OPT_RX}.{port_num}.{onu_id}",
+                    f"{CTC_EPON_OPT_RX}.{port_num}.{onu_id}",
+                    f"{CTC_EPON_OPT_RX}.1.{port_num}.{onu_id}",
+                ]
+            else:
+                rx_candidates = [
+                    f"{CDATA_GPON_ONU_RX}.1.1.{port_num}.{onu_id}",
+                    f"{CDATA_GPON_ONU_RX}.{port_num}.{onu_id}",
+                    f"{CDATA_EPON_ONU_RX}.1.{port_num}.{onu_id}",
+                    f"{CDATA_EPON_ONU_RX}.{port_num}.{onu_id}",
+                    f"{NSCRTV_GPON_OPT_RX}.{dev_idx}.1.1",
+                    f"{NSCRTV_GPON_OPT_RX}.{onu_id}.1.1",
+                    f"{NSCRTV_GPON_OPT_RX}.{port_num}.{onu_id}.1.1",
+                    f"{VSOL_ONU_RX}.{port_num}.{onu_id}",
+                ]
             res_rx = {}
             for candidate_rx_oid in rx_candidates:
-                res_rx = snmp_get(host, port, community, candidate_rx_oid, timeout=2.0)
+                res_rx = snmp_get(host, port, community, candidate_rx_oid, timeout=0.6)
                 if res_rx.get("success") and res_rx.get("value") is not None:
                     val_raw = res_rx.get("value")
                     # Strictly filter out integer status codes (1, 2, 3)
@@ -683,22 +685,23 @@ def fetch_onu_optical(
                         snmp_rx_val = round(10 * math.log10(mw), 2)
                         query_success = True
 
-        tx_candidates = [
-            f"{HIOSO_OPT_TX}.1.{port_num}.{onu_id}",
-            f"{HIOSO_OPT_TX}.0.1.{port_num}.{onu_id}",
-            f"{HIOSO_OPT_TX}.{port_num}.{onu_id}",
-            f"{HIOSO_OPT_TX}.1.{port_num + 4}.{onu_id}",
-            f"{HIOSO_OPT_TX}.{port_num + 4}.{onu_id}",
-            f"{CTC_EPON_OPT_TX}.{port_num}.{onu_id}",
-            f"{CTC_EPON_OPT_TX}.1.{port_num}.{onu_id}",
-            f"{NSCRTV_GPON_OPT_TX}.{dev_idx}.1.1",
-            f"{NSCRTV_GPON_OPT_TX}.{onu_id}.1.1",
-            f"{CDATA_GPON_ONU_TX}.1.1.{port_num}.{onu_id}",
-            f"{VSOL_ONU_TX}.{port_num}.{onu_id}",
-            f"{HIOSO_BDCOM_TX}.{port_num}.{onu_id}",
-        ]
+        if is_hioso:
+            tx_candidates = [
+                f"{HIOSO_OPT_TX}.1.{port_num}.{onu_id}",
+                f"{HIOSO_OPT_TX}.0.1.{port_num}.{onu_id}",
+                f"{HIOSO_OPT_TX}.{port_num}.{onu_id}",
+                f"{CTC_EPON_OPT_TX}.{port_num}.{onu_id}",
+            ]
+        else:
+            tx_candidates = [
+                f"{NSCRTV_GPON_OPT_TX}.{dev_idx}.1.1",
+                f"{NSCRTV_GPON_OPT_TX}.{onu_id}.1.1",
+                f"{CDATA_GPON_ONU_TX}.1.1.{port_num}.{onu_id}",
+                f"{VSOL_ONU_TX}.{port_num}.{onu_id}",
+                f"{HIOSO_BDCOM_TX}.{port_num}.{onu_id}",
+            ]
         for tx_oid in tx_candidates:
-            res_tx = snmp_get(host, port, community, tx_oid, timeout=1.8)
+            res_tx = snmp_get(host, port, community, tx_oid, timeout=0.6)
             if res_tx.get("success") and res_tx.get("value") is not None:
                 raw_tx = res_tx["value"]
                 if isinstance(raw_tx, str):
@@ -722,19 +725,21 @@ def fetch_onu_optical(
                         snmp_tx_val = round(float(raw_tx), 2)
                         break
 
-        dist_candidates = [
-            f"{HIOSO_ONU_DIST}.1.{port_num}.{onu_id}",
-            f"{HIOSO_ONU_DIST}.0.1.{port_num}.{onu_id}",
-            f"{HIOSO_ONU_DIST}.{port_num}.{onu_id}",
-            f"{HIOSO_ONU_DIST}.1.{port_num + 4}.{onu_id}",
-            f"{HIOSO_ONU_DIST}.{port_num + 4}.{onu_id}",
-            f"{NSCRTV_GPON_ONU_DIST}.{dev_idx}",
-            f"{NSCRTV_GPON_ONU_DIST}.{onu_id}",
-            f"{CDATA_GPON_ONU_DIST}.1.1.{port_num}.{onu_id}",
-            f"{VSOL_ONU_DIST}.{port_num}.{onu_id}",
-        ]
+        if is_hioso:
+            dist_candidates = [
+                f"{HIOSO_ONU_DIST}.1.{port_num}.{onu_id}",
+                f"{HIOSO_ONU_DIST}.0.1.{port_num}.{onu_id}",
+                f"{HIOSO_ONU_DIST}.{port_num}.{onu_id}",
+            ]
+        else:
+            dist_candidates = [
+                f"{NSCRTV_GPON_ONU_DIST}.{dev_idx}",
+                f"{NSCRTV_GPON_ONU_DIST}.{onu_id}",
+                f"{CDATA_GPON_ONU_DIST}.1.1.{port_num}.{onu_id}",
+                f"{VSOL_ONU_DIST}.{port_num}.{onu_id}",
+            ]
         for dist_oid in dist_candidates:
-            res_dist = snmp_get(host, port, community, dist_oid, timeout=1.8)
+            res_dist = snmp_get(host, port, community, dist_oid, timeout=0.6)
             if res_dist.get("success") and res_dist.get("value") is not None:
                 raw_dist = res_dist["value"]
                 if isinstance(raw_dist, (int, float)) and raw_dist > 0:
@@ -1184,22 +1189,41 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
 
                 if rx_p is not None:
                     st_k, st_l = classify_optical_power(rx_p)
-                    opt = {
-                        "rx_power": rx_p,
-                        "tx_power": tx_p,
-                        "olt_rx": round(rx_p - 0.5, 2) if rx_p is not None else None,
-                        "distance_km": dist_k,
-                        "status": st_k,
-                        "status_label": st_l,
-                    }
+                    final_rx = rx_p
+                    final_tx = tx_p
+                    status_key = st_k
+                    status_lbl = st_l
+                elif st_code in (2, "2", "down", "offline"):
+                    status_key = "los"
+                    status_lbl = "LOS (Offline / Putus)"
+                    final_rx = -35.0
+                    final_tx = None
                 else:
-                    opt = fetch_onu_optical(olt, port_name, o_idx, sn_found)
+                    # Single fast targeted query (0.4s) instead of full candidate loop
+                    rx_single = None
+                    if is_hioso:
+                        try:
+                            res_q = snmp_get(host, port, community, f"{HIOSO_OPT_RX}.1.{p_idx}.{o_idx}", timeout=0.4)
+                            if res_q.get("success") and res_q.get("value") is not None:
+                                m = re.search(r'(-?\d+(?:\.\d+)?)', str(res_q["value"]))
+                                if m:
+                                    cand = round(float(m.group(1)), 2)
+                                    if -35.0 <= cand <= -5.0:
+                                        rx_single = cand
+                        except Exception:
+                            pass
+                    if rx_single is not None:
+                        st_k, st_l = classify_optical_power(rx_single)
+                        final_rx = rx_single
+                        final_tx = tx_p
+                        status_key = st_k
+                        status_lbl = st_l
+                    else:
+                        final_rx = None
+                        final_tx = tx_p
+                        status_key = "normal"
+                        status_lbl = "Online"
 
-                # Check if operation status from OLT says offline (2) or -inf
-                status_key = opt.get("status") or "normal"
-                status_lbl = opt.get("status_label") or "Normal"
-                final_rx = opt.get("rx_power")
-                final_tx = opt.get("tx_power")
                 if st_code in (2, "2", "down", "offline") or final_rx == -35.0 or (isinstance(final_rx, (int, float)) and final_rx <= -35.0):
                     status_key = "los"
                     status_lbl = "LOS (Offline / Putus)"
@@ -1214,8 +1238,8 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                     "description": desc,
                     "rx_power": final_rx,
                     "tx_power": final_tx,
-                    "olt_rx": opt.get("olt_rx"),
-                    "distance_km": opt.get("distance_km") if opt.get("distance_km") is not None else dist_k,
+                    "olt_rx": round(final_rx - 0.5, 2) if final_rx is not None and final_rx > -35.0 else None,
+                    "distance_km": dist_k,
                     "status": status_key,
                     "status_label": status_lbl,
                     "source": "SNMP Live",

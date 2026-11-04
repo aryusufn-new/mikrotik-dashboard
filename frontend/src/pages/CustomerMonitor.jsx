@@ -722,7 +722,7 @@ function OltManagementModal({ isOpen, onClose, olts, onReload, routers = [], act
       const breakdown = res.port_breakdown || {}
       setScanResult({ id, items, breakdown, source: res.source })
     } catch (e) {
-      alert('Gagal scan OLT: ' + e.message)
+      alert('Gagal scan OLT: ' + (e?.response?.data?.detail || e.message))
     } finally {
       setScanningId(null)
     }
